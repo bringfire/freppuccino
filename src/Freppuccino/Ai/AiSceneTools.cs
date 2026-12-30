@@ -114,6 +114,8 @@ public static partial class AiTools
         var quads = args["quads"] is JsonValue q && q.TryGetValue<bool>(out var b) && b;
         var name = args["name"] is JsonValue n && n.TryGetValue<string>(out var given) && given.Length > 0 ? given : "FrepMesh";
 
+        if (scene.Unavailable.Count > 0 && (only == null || only.Any(scene.Unavailable.Contains)))
+            throw new AiToolException(FrepSceneData.FieldWarning);
         var field = FrepFieldBuilder.Build(scene, only, out var built);
         if (!field.HasRoots) throw new AiToolException("nothing to mesh: the roots are hidden or cancelled out by the CSG tree");
         FrepMeshCommand.BakeResult? baked = null;

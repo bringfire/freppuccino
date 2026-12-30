@@ -50,6 +50,7 @@ public static partial class AiTools
         "select" => SelectRefs(doc, args),
         "mesh" => MeshRoots(doc, args),
         "set_zebra" => SetZebra(doc, args),
+        "extrude" => ExtrudeProfile(doc, args),
         "help" => Help(args),
         _ => throw new AiToolException($"unknown tool '{tool}'"),
     };
@@ -119,8 +120,7 @@ public static partial class AiTools
         if (Display.FrepSettings.Zebra) result["zebra"] = true;
         var drawn = FrepScene.Get(doc);
         var warnings = new List<string>();
-        if (drawn.Dropped is > 0 and var dropped)
-            warnings.Add($"{dropped} primitives are not drawn: the viewport shader is full. Use fewer primitives.");
+        if (drawn.Unavailable.Count > 0) warnings.Add(FrepSceneData.FieldWarning);
         if (drawn.FailedFunctions > 0)
             warnings.Add($"{drawn.FailedFunctions} functions are not drawn: their code has errors (ok: false; see get_function).");
         if (Display.ShaderConduit.ShaderError(doc) != null)
@@ -152,12 +152,17 @@ public static partial class AiTools
             throw new AiToolException($"update_primitive only edits a function's clip box (center / size / axes); for {string.Join(", ", fnKeys)} " +
                                       "use set_function_code {target, code} or set_function_params {target, params?, lipschitz?}");
 
-        // Overlay the given fields on the current description, so partial updates keep everything else.
-        var spec = AiShapes.ToSpec(current);
-        var type = spec["type"]!.GetValue<string>();
-        foreach (var (key, value) in args)
-            if (key is not ("ref" or "name" or "type" or "color")) spec[key] = value?.DeepClone();
-        var prim = AiShapes.FromSpec(type, spec);
+        SdPrimitive prim;
+        if (current.Kind is SdKind.Extrude or SdKind.Mesh or SdKind.Brep)
+            prim = AiShapes.WithPlacement(current, args);
+        else
+        {
+            var spec = AiShapes.ToSpec(current);
+            var type = spec["type"]!.GetValue<string>();
+            foreach (var (key, value) in args)
+                if (key is not ("ref" or "name" or "type" or "color")) spec[key] = value?.DeepClone();
+            prim = AiShapes.FromSpec(type, spec);
+        }
         if (current.Kind == SdKind.User) prim = prim with { Fn = current.Fn }; // code / params / L: set_function_code / _params
         if (current.Basis is { } basis)
         {
@@ -176,7 +181,16 @@ public static partial class AiTools
             newName = UniqueName(doc, requested);
         var label = newName ?? RefOf(doc, obj);
         var color = AiShapes.Color(args);
-        Mutate(doc, $"update {label}", () => FrepPrimitives.Replace(doc, obj, prim, newName, color));
+        if (prim != current)
+            Mutate(doc, $"update {label}", () => FrepPrimitives.Replace(doc, obj, prim, newName, color));
+        else if (newName != null || color != null)
+            Mutate(doc, $"update {label}", () =>
+            {
+                using var attributes = obj.Attributes.Duplicate();
+                if (newName != null) attributes.Name = newName;
+                if (color is { } tint) FrepPrimitives.SetColor(attributes, tint);
+                if (!doc.Objects.ModifyAttributes(obj.Id, attributes, true)) throw new AiToolException("Could not update object attributes");
+            });
 
         var after = AiShapes.ToSpec(prim);
         after.Insert(0, "ref", newName ?? RefOf(doc, obj));

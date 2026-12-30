@@ -111,7 +111,7 @@ public static partial class AiTools
         ("help", "{topic?: 'tools'} this guide (FFunction DSL + workflows) and the tool list"),
         ("get_scene", "{} primitives (functions: type 'function', ok), operation nodes, roots, bounding box, units"),
         ("create_primitive", "{type, name, ...shape fields, color?} sphere / box / ellipsoid / cylinder / cone / torus / pyramid"),
-        ("update_primitive", "{ref, name?, ...shape fields} edit shape fields in place (functions: clip box center/size/axes)"),
+        ("update_primitive", "{ref, name?, color?, ...shape fields} edit in place. Functions accept clip box center/size/axes, converted Breps and meshes accept center/x_axis/y_axis, and extrusions also accept axis and height"),
         ("create_function", "{name?, center, size, x_axis?, y_axis?, code, params?, lipschitz?, color?, allow_errors?} user SDF clipped by a box"),
         ("set_function_code", "{target, code, allow_errors?} replace a function's code; returns diagnostics, params, hash"),
         ("get_function", "{target} code, params (name/default/value), lipschitz, box, diagnostics, hash, shader_error"),
@@ -134,6 +134,7 @@ public static partial class AiTools
         ("select", "{refs?, mode?: replace|add|toggle} select in Rhino + the panel (no refs = clear); get_scene reports the selection"),
         ("mesh", "{refs?, resolution?, simplify?, refine?, quads?, name?} bake roots (default: all) to a Rhino mesh, like FrepMesh"),
         ("set_zebra", "{on, stripes?, vertical?} zebra stripes on union surfaces (blend continuity check), like FZebra"),
+        ("extrude", "{loops: [[[x, y, bulge?], ...], ...] | curves: [curve ids], height, origin?, normal?, x_axis?, both_sides?, name?, color?} extrusion of closed profiles (even-odd fill), like FExtrude"),
     ];
 
     static JsonNode Help(JsonObject args)

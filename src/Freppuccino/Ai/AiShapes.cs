@@ -34,6 +34,9 @@ public static class AiShapes
         SdKind.Torus => "torus",
         SdKind.Pyramid => "pyramid",
         SdKind.User => "function",
+        SdKind.Mesh => "mesh",
+        SdKind.Brep => "brep",
+        SdKind.Extrude => "extrusion",
         _ => kind.ToString().ToLowerInvariant(),
     };
 
@@ -163,6 +166,25 @@ public static class AiShapes
                 }
                 if (p.Basis != null) o["stretched"] = true; // scaled / sheared after creation (SDF.Linear): the function is stretched too
                 break;
+            case SdKind.Mesh:
+            case SdKind.Brep:
+                o["center"] = Json(f.Origin);
+                o["triangles"] = p.Solid?.Field.TriangleCount;
+                AddAxes(o, f);
+                if (p.Basis != null) o["stretched"] = true;
+                break;
+            case SdKind.Extrude:
+                o["center"] = Json(f.Origin);
+                o["height"] = Round(2 * v.X);
+                o["axis"] = Json(f.ZAxis);
+                AddAxes(o, f);
+                if (p.Profile is { } profile)
+                {
+                    o["loops"] = profile.Loops.Count;
+                    o["segments"] = profile.SegmentCount;
+                }
+                if (p.Basis != null) o["stretched"] = true;
+                break;
         }
         return o;
     }
@@ -173,6 +195,67 @@ public static class AiShapes
         if (f.XAxis.IsParallelTo(WorldX, 1e-6) == 1 && f.YAxis.IsParallelTo(WorldY, 1e-6) == 1) return;
         o["x_axis"] = Json(f.XAxis);
         o["y_axis"] = Json(f.YAxis);
+    }
+
+    public static SdPrimitive WithPlacement(SdPrimitive current, JsonObject s)
+    {
+        bool extrusion = current.Kind == SdKind.Extrude;
+        var echo = ToSpec(current);
+        var unsupported = s
+            .Where(kv => kv.Key is not ("ref" or "name" or "type" or "color" or "visible" or "used_by" or "center" or "x_axis" or "y_axis") &&
+                         !(extrusion && kv.Key is "height" or "axis") &&
+                         echo[kv.Key]?.ToJsonString() != kv.Value?.ToJsonString())
+            .Select(kv => kv.Key)
+            .ToList();
+        if (unsupported.Count > 0)
+            throw new AiToolException(extrusion
+                ? $"an extrusion's profile is fixed: update_primitive takes name, color, center, height, axis, x_axis, y_axis (not {string.Join(", ", unsupported)}); " +
+                  "use transform {scale} to resize it, or extrude again for a new profile"
+                : $"a converted {TypeName(current.Kind)} keeps its geometry: update_primitive takes name, color, center, x_axis, y_axis " +
+                  $"(not {string.Join(", ", unsupported)}); use transform {{scale}} to resize it");
+
+        var f = current.Frame;
+        var origin = Changed(s, "center", new Vector3d(f.Origin)) ? Point(s, "center") : f.Origin;
+        bool newX = Changed(s, "x_axis", f.XAxis), newY = Changed(s, "y_axis", f.YAxis), newZ = extrusion && Changed(s, "axis", f.ZAxis);
+        var frame = f;
+        frame.Origin = origin;
+        if (newZ)
+        {
+            var z = Direction(s, "axis", f.ZAxis);
+            var hint = newX ? Direction(s, "x_axis", f.XAxis) : newY ? Vector3d.CrossProduct(Direction(s, "y_axis", f.YAxis), z) : f.XAxis;
+            var x = FrepInput.AxisFrame(origin, z, hint).XAxis;
+            frame = new Plane(origin, x, Vector3d.CrossProduct(z, x));
+        }
+        else if (newX)
+        {
+            var x = Direction(s, "x_axis", f.XAxis);
+            var y = Vector3d.CrossProduct(f.ZAxis, x);
+            if (newY) y = Direction(s, "y_axis", f.YAxis);
+            else if (y.IsTiny(1e-6)) y = f.YAxis;
+            frame = new Plane(origin, x, y);
+        }
+        else if (newY)
+        {
+            var y = Direction(s, "y_axis", f.YAxis);
+            var hint = Vector3d.CrossProduct(y, f.ZAxis);
+            frame = FrepInput.AxisFrame(origin, y, hint.IsTiny(1e-6) ? f.XAxis : hint);
+        }
+        if (!frame.IsValid) throw new AiToolException("x_axis, y_axis and axis must not be parallel");
+
+        var p = current.P;
+        if (extrusion && s["height"] != null)
+        {
+            var height = Positive(s, "height");
+            if (height != Round(2 * p.X)) p.X = height / 2;
+        }
+        return current with { Frame = frame, P = p };
+    }
+
+    static bool Changed(JsonObject s, string key, Vector3d current)
+    {
+        if (s[key] == null) return false;
+        var v = Vec(s, key);
+        return v.X != Round(current.X) || v.Y != Round(current.Y) || v.Z != Round(current.Z);
     }
 
     static Plane Frame(JsonObject s)

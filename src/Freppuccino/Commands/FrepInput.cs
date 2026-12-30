@@ -65,6 +65,8 @@ internal static class FrepInput
 
             switch (gp.Get())
             {
+                case GetResult.Option:
+                    continue;
                 case GetResult.Point:
                     picked = gp.Point();
                     value = measure(picked.Value);
