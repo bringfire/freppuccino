@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -14,7 +15,10 @@ public sealed class SolidGrid
     public float Step { get; }
     public int Depth { get; private set; }
     public int Count => data.Length;
+    public int RequiredCount { get; }
     readonly Vector4[] data;
+    readonly record struct Replacement(int Index, Vector4 Value);
+    readonly Replacement[] compact;
 
     [InlineArray(8)]
     struct Children { Branch? first; }
@@ -65,15 +69,59 @@ public sealed class SolidGrid
             if (total <= Budget) break;
         }
         bool includeExtra = total + extra <= Budget;
-        int next = roots.Length;
-        for (int i = 0; i < roots.Length; i++) Assign(ref roots[i]);
-        data = new Vector4[next];
-        Parallel.For(0, roots.Length, i =>
+        var pending = new ConcurrentDictionary<(int Level, int X, int Y, int Z), byte>();
+        Vector4[]? output = null;
+        for (int round = 0; round < Depth && total + extra + 8 <= Budget; round++)
         {
-            Span<float> corners = stackalloc float[8];
-            ReadCorners(i, corners);
-            Emit(i, roots[i], i % X, i / X % Y, i / (X * Y), 0, corners);
-        });
+            pending.Clear();
+            Walk();
+            if (pending.IsEmpty) break;
+            int capacity = (Budget - total - extra) / 8;
+            var cells = pending.Keys;
+            Parallel.ForEach(cells.Count <= capacity ? cells : cells.Order().Take(capacity), Split);
+            extra += 8 * Math.Min(cells.Count, capacity);
+        }
+        RequiredCount = total;
+        int next = roots.Length, tail = total;
+        for (int i = 0; i < roots.Length; i++) Assign(ref roots[i]);
+        data = output = new Vector4[tail];
+        var changes = new List<Replacement>();
+        Walk(tail > total ? changes : null);
+        compact = changes.ToArray();
+
+        void Walk(List<Replacement>? changes = null) => Parallel.For(0, roots.Length,
+            () => changes == null ? null : new List<Replacement>(),
+            (i, _, local) =>
+            {
+                if (roots[i] == null && output == null) return local;
+                Span<float> corners = stackalloc float[8];
+                ReadCorners(i, corners);
+                Emit(i, roots[i], i % X, i / X % Y, i / (X * Y), 0, corners, corners, local);
+                return local;
+            },
+            local =>
+            {
+                if (changes != null && local != null)
+                    lock (changes) changes.AddRange(local);
+            });
+
+        void Split((int Level, int X, int Y, int Z) cell)
+        {
+            var (level, x, y, z) = cell;
+            float h = Step / (2 << level);
+            var p = origin + new Vector3(x, y, z) * (2 * h);
+            var branch = new Branch { First = -1 };
+            Span<float> grid = branch.Grid;
+            for (int k = 1; k < 26; k++)
+            {
+                int i = k % 3, j = k / 3 % 3, l = k / 9;
+                if (((i | j | l) & 1) != 0) grid[k] = field.Distance(p + new Vector3(i, j, l) * h);
+            }
+            ref Branch? slot = ref roots[(x >> level) + X * ((y >> level) + Y * (z >> level))];
+            while (level-- > 0)
+                slot = ref slot!.Children[((x >> level) & 1) | (((y >> level) & 1) << 1) | (((z >> level) & 1) << 2)];
+            slot = branch;
+        }
 
         void ReadCorners(int index, Span<float> corners)
         {
@@ -137,68 +185,93 @@ public sealed class SolidGrid
                 node = null;
                 return;
             }
-            node.First = next;
-            next += 8;
+            if (node.First < 0)
+            {
+                node.First = tail;
+                tail += 8;
+            }
+            else
+            {
+                node.First = next;
+                next += 8;
+            }
             for (int i = 0; i < 8; i++) Assign(ref node.Children[i]);
         }
 
-        bool IsCoarser(int x, int y, int z, int level)
+        void Match(Span<float> grid, ReadOnlySpan<float> exact, int x, int y, int z, int level, int mid, int u, int v)
         {
-            if ((uint)(x >> level) >= X || (uint)(y >> level) >= Y || (uint)(z >> level) >= Z) return false;
+            if ((uint)(x >> level) >= X || (uint)(y >> level) >= Y || (uint)(z >> level) >= Z) return;
             var node = roots[(x >> level) + X * ((y >> level) + Y * (z >> level))];
-            while (node != null && level > 0)
+            int shift = level;
+            while (node != null && shift > 0)
             {
-                level--;
-                node = node.Children[((x >> level) & 1) | (((y >> level) & 1) << 1) | (((z >> level) & 1) << 2)];
+                shift--;
+                node = node.Children[((x >> shift) & 1) | (((y >> shift) & 1) << 1) | (((z >> shift) & 1) << 2)];
             }
-            return node == null;
+            if (node != null) return;
+            bool matched = v == 0 ? MatchEdge(grid, exact, mid, u, tolerance) : MatchFace(grid, exact, mid, u, v, tolerance);
+            if (!matched && output == null)
+                pending.TryAdd((level - shift, x >> shift, y >> shift, z >> shift), 0);
         }
 
-        void Emit(int index, Branch? node, int x, int y, int z, int level, ReadOnlySpan<float> corners)
+        void Emit(int index, Branch? node, int x, int y, int z, int level, ReadOnlySpan<float> corners, ReadOnlySpan<float> original, List<Replacement>? replacements)
         {
-            if (node == null)
+            if (output != null)
             {
-                data[index] = Pack(corners, Step / (1 << level));
-                return;
+                float step = Step / (1 << level);
+                output[index] = node == null ? Pack(corners, step) : new Vector4(-1 - node.First, 0, 0, 0);
+                if (replacements != null && index < total && (node == null ? !original.SequenceEqual(corners) : node.First >= total))
+                {
+                    var value = Pack(original, step);
+                    if (value != output[index]) replacements.Add(new(index, value));
+                }
             }
+            if (node == null) return;
             int first = node.First;
-            data[index] = new Vector4(-1 - first, 0, 0, 0);
-            Span<float> grid = node.Grid;
+            ReadOnlySpan<float> exact = node.Grid;
+            Span<float> grid = stackalloc float[27];
+            exact.CopyTo(grid);
             for (int i = 0; i < 8; i++)
                 grid[2 * Offset(i)] = corners[i];
             const int center = 13;
-            for (int u = -1; u <= 1; u += 2)
+            for (int u = -1; includeExtra && u <= 1; u += 2)
             {
-                if (IsCoarser(x + u, y, z, level)) MatchFace(grid, center + u, 3, 9);
-                if (IsCoarser(x, y + u, z, level)) MatchFace(grid, center + 3 * u, 1, 9);
-                if (IsCoarser(x, y, z + u, level)) MatchFace(grid, center + 9 * u, 1, 3);
+                Match(grid, exact, x + u, y, z, level, center + u, 3, 9);
+                Match(grid, exact, x, y + u, z, level, center + 3 * u, 1, 9);
+                Match(grid, exact, x, y, z + u, level, center + 9 * u, 1, 3);
                 for (int v = -1; v <= 1; v += 2)
                 {
-                    if (IsCoarser(x + u, y + v, z, level)) MatchEdge(grid, center + u + 3 * v, 9);
-                    if (IsCoarser(x + u, y, z + v, level)) MatchEdge(grid, center + u + 9 * v, 3);
-                    if (IsCoarser(x, y + u, z + v, level)) MatchEdge(grid, center + 3 * u + 9 * v, 1);
+                    Match(grid, exact, x + u, y + v, z, level, center + u + 3 * v, 9, 0);
+                    Match(grid, exact, x + u, y, z + v, level, center + u + 9 * v, 3, 0);
+                    Match(grid, exact, x, y + u, z + v, level, center + 3 * u + 9 * v, 1, 0);
                 }
             }
             Span<float> child = stackalloc float[8];
+            Span<float> raw = stackalloc float[8];
             for (int i = 0; i < 8; i++)
             {
                 ReadChild(grid, i, child);
-                Emit(first + i, node.Children[i], 2 * x + (i & 1), 2 * y + ((i >> 1) & 1), 2 * z + (i >> 2), level + 1, child);
+                if (replacements != null && first < total) ReadChild(exact, i, raw);
+                Emit(first + i, node.Children[i], 2 * x + (i & 1), 2 * y + ((i >> 1) & 1), 2 * z + (i >> 2), level + 1, child, raw, replacements);
             }
         }
     }
 
-    static void MatchEdge(Span<float> grid, int mid, int stride) =>
-        grid[mid] = (grid[mid - stride] + grid[mid + stride]) * 0.5f;
-
-    static void MatchFace(Span<float> grid, int mid, int u, int v)
+    static bool Set(Span<float> grid, ReadOnlySpan<float> exact, int mid, float value, float slack)
     {
-        MatchEdge(grid, mid - u, v);
-        MatchEdge(grid, mid + u, v);
-        MatchEdge(grid, mid - v, u);
-        MatchEdge(grid, mid + v, u);
-        grid[mid] = (grid[mid - u] + grid[mid + u]) * 0.5f;
+        float limit = MathF.Abs(exact[mid]);
+        if (MathF.Abs(value) - limit > slack + 0.2f * limit) return false;
+        grid[mid] = value;
+        return true;
     }
+
+    static bool MatchEdge(Span<float> grid, ReadOnlySpan<float> exact, int mid, int stride, float slack) =>
+        Set(grid, exact, mid, (grid[mid - stride] + grid[mid + stride]) * 0.5f, slack);
+
+    static bool MatchFace(Span<float> grid, ReadOnlySpan<float> exact, int mid, int u, int v, float slack) =>
+        MatchEdge(grid, exact, mid - u, v, slack) & MatchEdge(grid, exact, mid + u, v, slack)
+        & MatchEdge(grid, exact, mid - v, u, slack) & MatchEdge(grid, exact, mid + v, u, slack)
+        & Set(grid, exact, mid, (grid[mid - u - v] + grid[mid - u + v] + grid[mid + u - v] + grid[mid + u + v]) * 0.25f, slack);
 
     static int Offset(int i) => (i & 1) + 3 * ((i >> 1) & 1) + 9 * (i >> 2);
 
@@ -219,6 +292,13 @@ public sealed class SolidGrid
         int Pair(float a, float b) => Q(a) + 4096 * Q(b);
         int y = Pair(d[1], d[5]);
         return new Vector4(Pair(d[0], d[4]), far ? -1 - y : y, Pair(d[2], d[6]), Pair(d[3], d[7]));
+    }
+
+    public void WriteRequired(float[] destination, int texel)
+    {
+        var target = MemoryMarshal.Cast<float, Vector4>(destination.AsSpan(texel * 4, RequiredCount * 4));
+        data.AsSpan(0, RequiredCount).CopyTo(target);
+        foreach (var change in compact) target[change.Index] = change.Value;
     }
 
     public void Write(float[] destination, int texel) =>
