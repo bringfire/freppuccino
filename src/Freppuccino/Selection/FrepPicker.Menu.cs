@@ -196,9 +196,10 @@ public sealed partial class FrepPicker
             var roots = FrepSelection.Roots(doc);
             var selectedLeaves = FrepSelection.Leaves(doc);
             list = list.Where(c => c.Root is { } r ? c.Leaf == null && roots.Contains(r) : c.Leaf is { } l ? selectedLeaves.Any(x => x.SamePath(l)) : doc.Objects.FindId(c.Object)?.IsSelected(false) > 0).ToList();
-            foreach (var l in selectedLeaves)
-                if (!list.Any(c => c.Leaf != null && c.Leaf.SamePath(l)) && ControlOutlines.Pickable(doc, vp).FirstOrDefault(p => p.Instance.SamePath(l)) is { Curves: { } cs } && ScreenDistance(cs, vp, client) <= OutlinePixels)
-                    list.Add(LeafCandidate(doc, l, CurveDepth(cs, vp, client)));
+            if (selectedLeaves.Count > 0)
+                foreach (var (l, cs) in ControlOutlines.Pickable(doc, vp, selectedLeaves))
+                    if (!list.Any(c => c.Leaf != null && c.Leaf.SamePath(l)) && ScreenDistance(cs, vp, client) <= OutlinePixels)
+                        list.Add(LeafCandidate(doc, l, CurveDepth(cs, vp, client)));
         }
         return [.. list.OrderBy(c => c.Depth)];
     }

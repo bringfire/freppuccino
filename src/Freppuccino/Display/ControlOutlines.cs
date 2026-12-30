@@ -31,6 +31,10 @@ public static class ControlOutlines
 
     public static bool IsControl(RhinoObject? o) => o != null && SdfUserText.ReadType(o.Attributes) != null;
 
+    static bool FullEdges(RhinoObject o, ShapeDisplay mode, bool selected) =>
+        mode == ShapeDisplay.Wireframe ||
+        (selected && SdfUserText.ReadType(o.Attributes) is not (Commands.FSphereCommand.SdfType or Commands.FEllipsoidCommand.SdfType));
+
     /// For DisplayConduit.PreDrawObject: hide control breps in Freppuccino-mode views.
     public static void Suppress(DrawObjectEventArgs e)
     {
@@ -88,7 +92,7 @@ public static class ControlOutlines
                 // Not reached by any visible root (e.g. under a hidden node): its brep as is (following its own drag).
                 var alone = FrepDisplaySettings.OtherShapes;
                 if (objSelected == selected && cutters != true && (selected || alone != ShapeDisplay.Hidden))
-                    Draw(dp, Outline(o, leafDrag.TryGetValue(o.Id, out var own) ? own : null, vp, doc, alone == ShapeDisplay.Wireframe), color, thickness);
+                    Draw(dp, Outline(o, leafDrag.TryGetValue(o.Id, out var own) ? own : null, vp, doc, FullEdges(o, alone, selected)), color, thickness);
                 continue;
             }
             var primary = list[0];
@@ -110,7 +114,7 @@ public static class ControlOutlines
                 else if (leafDrag.TryGetValue(o.Id, out var lx)) eff = inst.T * primaryInv * lx;
                 else eff = inst.T * primaryInv;
                 LastDrawn[(o.Id, inst.Root, string.Join(",", inst.Path))] = eff;
-                Draw(dp, InstanceOutline(scene, o, inst, primary.T, eff, vp, doc, mode), color, thickness);
+                Draw(dp, InstanceOutline(scene, o, inst, primary.T, eff, vp, doc, FullEdges(o, mode, selected)), color, thickness);
             }
         }
     }
@@ -142,7 +146,7 @@ public static class ControlOutlines
         return result;
     }
 
-    public static List<(FrepInstance Instance, Curve[] Curves)> Pickable(RhinoDoc doc, RhinoViewport vp)
+    public static List<(FrepInstance Instance, Curve[] Curves)> Pickable(RhinoDoc doc, RhinoViewport vp, IReadOnlyList<FrepInstance>? selectedLeaves = null)
     {
         var scene = FrepScene.Committed(doc);
         var tree = Csg.FrepTrees.Get(doc);
@@ -160,19 +164,19 @@ public static class ControlOutlines
             if (!primary.TryGetInverse(out var primaryInv)) continue;
             foreach (var inst in group)
             {
-                if (mode == ShapeDisplay.Hidden && (inst.Root.IsNode
+                if (selectedLeaves != null && !selectedLeaves.Any(l => l.SamePath(inst))) continue;
+                if (selectedLeaves == null && mode == ShapeDisplay.Hidden && (inst.Root.IsNode
                     ? !(selected ??= FrepSelection.DrawnLeaves(doc)).Any(l => l.SamePath(inst))
                     : o.IsSelected(false) == 0)) continue;
                 var eff = inst.T * primaryInv;
-                result.Add((inst, InstanceOutline(scene, o, inst, primary, eff, vp, doc, mode)));
+                result.Add((inst, InstanceOutline(scene, o, inst, primary, eff, vp, doc, FullEdges(o, mode, selectedLeaves != null))));
             }
         }
         return result;
     }
 
-    static Curve[] InstanceOutline(FrepSceneData scene, RhinoObject o, FrepInstance instance, Transform primary, Transform eff, RhinoViewport vp, RhinoDoc doc, ShapeDisplay mode)
+    static Curve[] InstanceOutline(FrepSceneData scene, RhinoObject o, FrepInstance instance, Transform primary, Transform eff, RhinoViewport vp, RhinoDoc doc, bool wire)
     {
-        bool wire = mode == ShapeDisplay.Wireframe;
         if (SdfUserText.ReadType(o.Attributes) is Commands.ToFRepCommand.SdfType or Commands.ToFRepCommand.MeshType)
             for (int i = 0; i < scene.Count; i++)
                 if (scene.Ids[i] == instance.Object && scene.Primitives[i].Solid != null)
@@ -231,13 +235,14 @@ public static class ControlOutlines
             GeometryBase? g = o.Geometry;
             if (rel is { } t) g = Placement.Mapped(g, t); // deformable copy under non-uniform maps (fable #173)
             double tol = doc.ModelAbsoluteTolerance, angle = doc.ModelAngleToleranceRadians;
+            var b = wire ? g as Brep ?? (g as Extrusion)?.ToBrep() : null;
             if (g != null)
             {
-                var kinds = wire ? SilhouetteType.Projecting | SilhouetteType.TangentProjects : Kinds;
+                var kinds = b != null ? SilhouetteType.Projecting | SilhouetteType.TangentProjects : Kinds;
                 curves = (persp ? Silhouette.Compute(g, kinds, vp.CameraLocation, tol, angle)
                                 : Silhouette.Compute(g, kinds, vp.CameraDirection, tol, angle))?.Select(x => x.Curve).OfType<Curve>().ToArray() ?? [];
             }
-            if (wire && (g as Brep ?? (g as Extrusion)?.ToBrep()) is { } b)
+            if (b != null)
             {
                 var hard = b.Edges.Where(e => e.Valence != EdgeAdjacency.Interior || !e.IsSmoothManifoldEdge(angle)).Select(e => e.DuplicateCurve());
                 var iso = SdfUserText.ReadType(o.Attributes) is "sdSphere" or "sdEllipsoid" ? b.GetWireframe(density) ?? [] : [];

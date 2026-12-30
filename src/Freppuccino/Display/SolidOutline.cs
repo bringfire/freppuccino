@@ -23,7 +23,7 @@ sealed class SolidOutline
         var eye = vp.IsPerspectiveProjection ? (Vector3d)(inverse * vp.CameraLocation) : -(inverse * vp.CameraDirection);
         var view = new View(world, new Vector3((float)eye.X, (float)eye.Y, (float)eye.Z), vp.IsPerspectiveProjection, wire);
         var outline = cache.GetOrCreateValue(solid);
-        int index = outline.last.FindIndex(entry => entry.Viewport == vp.Id && entry.Key.World == world);
+        int index = outline.last.FindIndex(entry => entry.Viewport == vp.Id && entry.Key.World == world && entry.Key.Wire == wire);
         if (index >= 0)
         {
             var cached = outline.last[index];

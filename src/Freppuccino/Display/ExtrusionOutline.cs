@@ -51,7 +51,7 @@ sealed class ExtrusionOutline
             vp.GetWorldToScreenScale(vp.CameraTarget, out pixels);
         double scale = pixels * Math.Max((world * Vector3d.XAxis).Length, (world * Vector3d.YAxis).Length);
         var key = new View(world, view, perspective, scale, angle, wire);
-        int index = outline.last.FindIndex(entry => entry.Viewport == vp.Id && entry.Key.World == world);
+        int index = outline.last.FindIndex(entry => entry.Viewport == vp.Id && entry.Key.World == world && entry.Key.Wire == wire);
         if (index >= 0)
         {
             var cached = outline.last[index];
