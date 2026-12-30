@@ -52,14 +52,14 @@ public class ToFRepCommand : Command
             {
                 var sw = Stopwatch.StartNew();
                 var solid = Convert(doc, obj, available, thickness);
-                available -= solid.Grid.Count;
+                available -= solid.Grid.RequiredCount;
                 solids.Add(solid);
                 if (thickness != 0)
                 {
                     lastDocument = doc.RuntimeSerialNumber;
                     lastThickness = thickness;
                 }
-                RhinoApp.WriteLine($"ToFRep: {solid.Field.TriangleCount:N0} triangles, {solid.Grid.Count * 16 / 1048576.0:F1} MiB viewport field in {sw.Elapsed.TotalSeconds:F2} s.");
+                RhinoApp.WriteLine($"ToFRep: {solid.Field.TriangleCount:N0} triangles, up to {solid.Grid.Count * 16 / 1048576.0:F1} MiB viewport field in {sw.Elapsed.TotalSeconds:F2} s.");
                 if (solid.Grid.Depth < Meshing.SolidGrid.MaxDepth)
                     RhinoApp.WriteLine($"ToFRep: reduced viewport resolution to fit memory. Finest cell {solid.Grid.Step / (1 << solid.Grid.Depth):G4} {doc.ModelUnitSystem}.");
             }
@@ -115,7 +115,7 @@ public class ToFRepCommand : Command
         using var shell = IsOpen(obj.Geometry) ? Thicken(obj.Geometry, thickness, tolerance) : null;
         var geometry = shell ?? obj.Geometry;
         var solid = ConvertedSolid.Create(geometry, tolerance, out var frame);
-        if (solid.Grid.Count > available) throw new InvalidOperationException("Not enough room in the viewport texture");
+        if (solid.Grid.RequiredCount > available) throw new InvalidOperationException("Not enough room in the viewport texture");
         var attributes = obj.Attributes.Duplicate();
         SdfUserText.WriteHeader(attributes, geometry is Mesh ? MeshType : SdfType, frame, doc.ModelUnitSystem);
         SdfUserText.ClearLinear(attributes);

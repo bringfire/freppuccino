@@ -35,7 +35,7 @@ public readonly record struct SdPrimitive(SdKind Kind, Plane Frame, Vector3d P)
 public sealed record ProfileAtlas(IReadOnlyDictionary<string, int> Bases, Gpu.SceneTexture Texture)
 {
     public const int MaxTexels = Gpu.SceneTexture.MaxHeight * Gpu.SceneTexture.Width;
-    public int Remaining => MaxTexels - Texture.Texels.Length / 4;
+    public int Remaining { get; private init; } = MaxTexels - Texture.Texels.Length / 4;
 
     public static bool Fits(RhinoDoc doc, Extrude.ExtrudeProfile profile)
     {
@@ -55,43 +55,61 @@ public sealed record ProfileAtlas(IReadOnlyDictionary<string, int> Bases, Gpu.Sc
         if (profiles.Count == 0) return null;
         var key = string.Join(",", profiles.Select(p => p.TextureKey));
         if (last != null && lastKey == key) return last;
-        var (bases, total, skipped) = Layout(profiles);
+        var (bases, refined, total, required, skipped) = Layout(profiles);
         if (skipped > 0) RhinoApp.WriteLine($"Freppuccino: {skipped} field(s) don't fit in the scene texture and are not drawn.");
         int height = Math.Max(1, (total + Gpu.SceneTexture.Width - 1) / Gpu.SceneTexture.Width);
         var texels = new float[height * Gpu.SceneTexture.Width * 4];
         foreach (var p in profiles)
             if (bases.TryGetValue(p.TextureKey!, out var b))
             {
-                if (p.Solid is { } solid) solid.Grid.Write(texels, b);
-                else p.Profile!.Field.WriteTexels(texels, b, false);
+                if (p.Solid is not { } solid) p.Profile!.Field.WriteTexels(texels, b, false);
+                else if (refined.Contains(solid.Key)) solid.Grid.Write(texels, b);
+                else solid.Grid.WriteRequired(texels, b);
             }
-        last = new ProfileAtlas(bases, new Gpu.SceneTexture(texels, height, Interlocked.Increment(ref version)));
+        last = new ProfileAtlas(bases, new Gpu.SceneTexture(texels, height, Interlocked.Increment(ref version)))
+        {
+            Remaining = MaxTexels - required
+        };
         lastKey = key;
         return last;
     }
 
-    static (Dictionary<string, int> Bases, int Total, int Skipped) Layout(List<SdPrimitive> profiles)
+    static (Dictionary<string, int> Bases, HashSet<string> Refined, int Total, int Required, int Skipped) Layout(List<SdPrimitive> profiles)
     {
-        var bases = new Dictionary<string, int>();
-        int total = 0, skipped = 0;
+        var fields = new List<(SdPrimitive Prim, int Count)>();
+        int required = 0, skipped = 0;
         foreach (var p in profiles)
         {
             int count;
-            try { count = p.Solid?.Grid.Count ?? p.Profile!.Field.TexelCount(false); }
+            try { count = p.Solid?.Grid.RequiredCount ?? p.Profile!.Field.TexelCount(false); }
             catch (ArgumentException)
             {
                 skipped++;
                 continue;
             }
-            if ((long)total + count > MaxTexels)
+            if ((long)required + count > MaxTexels)
             {
                 skipped++;
                 continue;
             }
+            fields.Add((p, count));
+            required += count;
+        }
+        var bases = new Dictionary<string, int>();
+        var refined = new HashSet<string>();
+        int total = 0, spare = MaxTexels - required;
+        foreach (var (p, count) in fields)
+        {
             bases[p.TextureKey!] = total;
             total += count;
+            if (p.Solid is not { } solid) continue;
+            int extra = solid.Grid.Count - count;
+            if (extra > spare) continue;
+            refined.Add(solid.Key);
+            total += extra;
+            spare -= extra;
         }
-        return (bases, total, skipped);
+        return (bases, refined, total, required, skipped);
     }
 }
 
