@@ -126,8 +126,9 @@ static class PrimitiveProxy
         toWorld.M10 = x.Y; toWorld.M11 = y.Y; toWorld.M12 = z.Y; toWorld.M13 = pose.Origin.Y;
         toWorld.M20 = x.Z; toWorld.M21 = y.Z; toWorld.M22 = z.Z; toWorld.M23 = pose.Origin.Z;
         toWorld.M33 = 1;
-        brep.Transform(toWorld * fromFrame);
-        return brep.IsValid;
+        var map = toWorld * fromFrame;
+        if (type == FExtrudeCommand.SdfType && map.SimilarityType == TransformSimilarityType.NotSimilarity && !brep.MakeDeformable()) return false;
+        return brep.Transform(map) && brep.IsValid;
     }
 
     static Brep? Sphere(Plane frame, double radius)

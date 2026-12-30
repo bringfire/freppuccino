@@ -43,6 +43,8 @@ Select an extrusion in the tree. **Height** shows its full length along the extr
 
 One-sided extrusions start in Forward, including those created with a negative distance. Extrusions made with `BothSides` start in Both. Each extrusion remembers its setting. Older models without a stored creation mode default to Both.
 
+The **Curve** bake uses the fixed plane for the current direction. **Forward** uses the start cap, **Both** uses the center and **Reverse** uses the end cap. When creating an extrusion, you can change options at the height prompt even with preselected curves. `DeleteInput` defaults to `No` each time.
+
 ### Converting Rhino geometry
 
 Select Breps, extrusions, surfaces or meshes and run `ToFRep` from the command line or toolbar. Closed solids convert in place. Meshes use their own faces.
@@ -52,6 +54,8 @@ If any inputs are open, enter a single **thickness** in model units. Positive va
 The command replaces each successful open input with its thickened solid and retains the object ID, layer and name. Undo restores the original selection's geometry. Inputs that cannot form a closed, consistently oriented manifold are skipped. If an offset fails, try a smaller thickness or reverse its direction.
 
 Freppuccino saves a snapshot of the converted solid and rebuilds its distance field when the file opens. Use the gumball to move, rotate or scale the result. Direct edits to the source faces do not update the snapshot.
+
+Snapshots can increase file size and reopening time. If a field cannot load or fit in the viewport texture, Freppuccino warns you and leaves out the entire affected blend to avoid baking it with missing parts. For a full texture, hide unrelated solids and try again.
 
 The viewport samples an adaptive grid. Its finest cells can reach 1/1024 of the longest side, with less detail when the field reaches its memory limit. Very thin walls and tight gaps can disappear, sharp edges can soften, and large offsets can differ from the bake. Picking and `FrepMesh` use distances to the underlying triangles. Choose a fine enough mesh resolution for the features you need.
 

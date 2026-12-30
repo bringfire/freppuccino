@@ -44,7 +44,7 @@ public class ToFRepCommand : Command
                 return Result.Failure;
             }
         }
-        int available = ProfileAtlas.MaxTexels - (FrepScene.Committed(doc).Atlas?.Texture.Texels.Length ?? 0) / 4;
+        int available = FrepScene.Committed(doc).Atlas?.Remaining ?? ProfileAtlas.MaxTexels;
         var solids = new List<ConvertedSolid>();
         foreach (var obj in inputs)
         {

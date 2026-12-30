@@ -51,6 +51,14 @@ public class FrepMeshCommand : Command
     Result Run(RhinoDoc doc)
     {
         var scene = FrepScene.Get(doc);
+        if (scene.Unavailable.Count > 0 && (scene.Count == 0 ||
+            Ui.UiController.SelectedNodes(doc).Any(id => scene.Unavailable.Contains(Csg.FrepOperand.Node(id))) ||
+            doc.Objects.GetSelectedObjects(false, false).Any(o => scene.Unavailable.Contains(
+                Selection.FrepCarriers.NodeOf(o) is { } node ? Csg.FrepOperand.Node(node) : Csg.FrepOperand.Object(o.Id)))))
+        {
+            RhinoApp.WriteLine("FrepMesh: " + FrepSceneData.FieldWarning);
+            return Result.Failure;
+        }
         if (scene.Count == 0)
         {
             RhinoApp.WriteLine("FrepMesh: no F-rep objects in the document (create some with FSphere, FBox, ...).");

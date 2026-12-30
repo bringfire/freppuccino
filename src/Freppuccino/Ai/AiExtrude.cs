@@ -12,7 +12,8 @@ public static partial class AiTools
     {
         double tol = doc.ModelAbsoluteTolerance;
         var curves = new List<Curve>();
-        Vector3d? direction = null;
+        var normal = args.ContainsKey("normal") ? AiShapes.Vec(args, "normal") : Vector3d.ZAxis;
+        if (!normal.Unitize()) throw new AiToolException("'normal' must not be a zero vector");
         if (args["curves"] is JsonArray ids && ids.Count > 0)
         {
             foreach (var n in ids)
@@ -26,8 +27,6 @@ public static partial class AiTools
         else if (args["loops"] is JsonArray loops && loops.Count > 0)
         {
             var origin = args.ContainsKey("origin") ? new Point3d(AiShapes.Vec(args, "origin")) : Point3d.Origin;
-            var normal = args.ContainsKey("normal") ? AiShapes.Vec(args, "normal") : Vector3d.ZAxis;
-            if (!normal.Unitize()) throw new AiToolException("'normal' must not be a zero vector");
             var plane = new Plane(origin, normal);
             if (args.ContainsKey("x_axis"))
             {
@@ -37,7 +36,6 @@ public static partial class AiTools
                 plane = new Plane(origin, x, Vector3d.CrossProduct(normal, x));
             }
             foreach (var loop in loops) curves.Add(LoopCurve(loop as JsonArray ?? throw new AiToolException("each loop must be an array of points"), plane));
-            direction = plane.ZAxis;
         }
         else throw new AiToolException("give 'loops' (2D points in the plane) or 'curves' (ids of closed planar curves)");
 
@@ -46,8 +44,9 @@ public static partial class AiTools
         bool bothSides = args["both_sides"] is JsonValue b && b.TryGetValue<bool>(out var both) && both;
 
         ExtrudeInput built;
-        try { built = ExtrudeBuilder.Build(curves, height, bothSides, tol, direction); }
+        try { built = ExtrudeBuilder.Build(curves, height, bothSides, tol, normal); }
         catch (ExtrudeBuildException ex) { throw new AiToolException(ex.Message); }
+        if (!ProfileAtlas.Fits(doc, built.Profile)) throw new AiToolException("Not enough room in the viewport texture");
         var prim = new SdPrimitive(SdKind.Extrude, built.Frame, new Vector3d(built.HalfHeight, 0, 0)) { Profile = built.Profile };
         var name = UniqueName(doc, args["name"]?.GetValue<string>() ?? "extrusion");
         var color = AiShapes.Color(args);

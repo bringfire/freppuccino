@@ -11,8 +11,7 @@ sealed class SolidOutline
 {
     static readonly ConditionalWeakTable<ConvertedSolid, SolidOutline> cache = new();
     readonly record struct View(Transform World, Vector3 Eye, bool Perspective, bool Wire);
-    View last;
-    Curve[] curves = [];
+    readonly List<(Guid Viewport, View Key, Curve[] Curves)> last = [];
 
     public static Curve[] Get(SdPrimitive p, Transform placement, RhinoViewport vp, bool wire)
     {
@@ -24,12 +23,21 @@ sealed class SolidOutline
         var eye = vp.IsPerspectiveProjection ? (Vector3d)(inverse * vp.CameraLocation) : -(inverse * vp.CameraDirection);
         var view = new View(world, new Vector3((float)eye.X, (float)eye.Y, (float)eye.Z), vp.IsPerspectiveProjection, wire);
         var outline = cache.GetOrCreateValue(solid);
-        if (outline.last != view)
+        int index = outline.last.FindIndex(entry => entry.Viewport == vp.Id && entry.Key.World == world);
+        if (index >= 0)
         {
-            outline.curves = Compute(solid.Field, view);
-            outline.last = view;
+            var cached = outline.last[index];
+            outline.last.RemoveAt(index);
+            if (cached.Key == view)
+            {
+                outline.last.Add(cached);
+                return cached.Curves;
+            }
         }
-        return outline.curves;
+        var curves = Compute(solid.Field, view);
+        if (outline.last.Count == 8) outline.last.RemoveAt(0);
+        outline.last.Add((vp.Id, view, curves));
+        return curves;
     }
 
     static Curve[] Compute(SolidField field, View view)

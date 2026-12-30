@@ -23,20 +23,22 @@ public class FExtrudeCommand : Command
     const string HashKey = "profile";
 
     static double lastHeight = 10;
-    static bool bothSides, deleteInput;
+    static bool bothSides;
 
     public override string EnglishName => "FExtrude";
 
     protected override Result RunCommand(RhinoDoc doc, RunMode mode)
     {
         double tol = doc.ModelAbsoluteTolerance;
-        var go = new GetObject();
+        using var go = new GetObject();
         go.SetCommandPrompt("Select closed planar curves to extrude");
         go.GeometryFilter = ObjectType.Curve;
         go.SubObjectSelect = false;
         go.GroupSelect = true;
+        go.EnableClearObjectsOnEntry(false);
+        go.DeselectAllBeforePostSelect = false;
         var optBoth = new OptionToggle(bothSides, "No", "Yes");
-        var optDelete = new OptionToggle(deleteInput, "No", "Yes");
+        var optDelete = new OptionToggle(false, "No", "Yes");
         var optTol = new OptionDouble(tol, 1e-9, 1e6);
         while (true)
         {
@@ -49,8 +51,6 @@ public class FExtrudeCommand : Command
             if (r != GetResult.Object) return go.CommandResult();
             break;
         }
-        bothSides = optBoth.CurrentValue;
-        deleteInput = optDelete.CurrentValue;
         tol = optTol.CurrentValue;
 
         var curves = new List<Curve>();
@@ -84,8 +84,14 @@ public class FExtrudeCommand : Command
         {
             rc = FrepInput.GetLength("FExtrude", "Extrusion height", basePoint, lastHeight,
                 p => (p - basePoint) * plane.ZAxis,
-                gp => gp.Constrain(new Line(basePoint, basePoint + plane.ZAxis)),
-                (dp, p, h, color) => DrawPreview(dp, wires, plane.ZAxis, h, bothSides, color),
+                gp =>
+                {
+                    gp.Constrain(new Line(basePoint, basePoint + plane.ZAxis));
+                    gp.AddOptionToggle("BothSides", ref optBoth);
+                    gp.AddOptionToggle("DeleteInput", ref optDelete);
+                    gp.AddOptionDouble("Tolerance", ref optTol);
+                },
+                (dp, p, h, color) => DrawPreview(dp, wires, plane.ZAxis, h, optBoth.CurrentValue, color),
                 out height, out _);
         }
         finally
@@ -93,10 +99,17 @@ public class FExtrudeCommand : Command
             foreach (var c in wires.Loops) c.Dispose();
         }
         if (rc != Result.Success) return rc;
+        bothSides = optBoth.CurrentValue;
+        tol = optTol.CurrentValue;
         lastHeight = height;
 
         ExtrudeInput built;
-        try { built = ExtrudeBuilder.Build(curves, height, bothSides, tol, plane.ZAxis); }
+        try
+        {
+            built = ExtrudeBuilder.Build(curves, height, bothSides, tol, plane.ZAxis);
+            if (!Scene.ProfileAtlas.Fits(doc, built.Profile))
+                throw new ExtrudeBuildException("not enough room in the viewport texture");
+        }
         catch (ExtrudeBuildException ex)
         {
             RhinoApp.WriteLine($"FExtrude: {ex.Message}.");
@@ -122,7 +135,7 @@ public class FExtrudeCommand : Command
         var size = built.Profile.Bounds2d().Diagonal;
         if (Math.Max(size.X, size.Y) * 1e-6 > tol)
             RhinoApp.WriteLine($"FExtrude: the tolerance is finer than the viewport can show for a profile this size (about {Math.Max(size.X, size.Y) * 1e-6:G2}); meshing stays exact.");
-        if (deleteInput)
+        if (optDelete.CurrentValue)
         {
             foreach (var id in ids) doc.Objects.Delete(id, true);
             doc.Views.Redraw();

@@ -12,7 +12,7 @@ public sealed class ExtrudeBuildException(string message) : Exception(message);
 public static class ExtrudeBuilder
 {
     const double MaxArcSweep = 0.9 * Math.PI;
-    const double PlaneShare = 0.3, JoinShare = 0.2, ChordShare = 0.7;
+    const double PlaneShare = 0.3, JoinShare = 0.2, ChordShare = 0.7, BudgetShare = 0.9;
 
     public static Plane CurvesPlane(IReadOnlyList<Curve> curves, double tol) => CurvesPlane(curves, tol, out _);
 
@@ -22,13 +22,13 @@ public static class ExtrudeBuilder
         double limit = tol * PlaneShare;
         Plane plane = Plane.Unset;
         foreach (var c in curves)
-            if (c.TryGetPlane(out var p, limit)) { plane = p; break; }
+            if (!c.IsLinear(limit) && c.TryGetPlane(out var p, limit)) { plane = p; break; }
         if (!plane.IsValid)
         {
             var pts = new List<Point3d>();
             foreach (var c in curves)
                 foreach (var t in c.DivideByCount(32, true) ?? []) pts.Add(c.PointAt(t));
-            if (Plane.FitPlaneToPoints(pts, out var fit) == PlaneFitResult.Success) plane = fit;
+            if (Plane.FitPlaneToPoints(pts, out var fit) == PlaneFitResult.Success) plane = new Plane(fit.Origin, Upward(fit.ZAxis));
         }
         if (!plane.IsValid) throw new ExtrudeBuildException("the curves don't span a plane");
         foreach (var c in curves)
@@ -39,6 +39,12 @@ public static class ExtrudeBuilder
                 deviation = Math.Max(deviation, d);
             }
         return plane;
+    }
+
+    static Vector3d Upward(Vector3d n)
+    {
+        double lead = Math.Abs(n.Z) > 1e-9 ? n.Z : Math.Abs(n.Y) > 1e-9 ? n.Y : n.X;
+        return lead < 0 ? -n : n;
     }
 
     const int MaxDepth = 24;
@@ -165,7 +171,10 @@ public static class ExtrudeBuilder
         gap = tol * JoinShare;
         var regions = Curve.CreateBooleanRegions(loops, plane, false, gap);
         if (regions == null || regions.RegionCount == 0) throw new ExtrudeBuildException("the overlapping curves don't form regions");
-        var result = new List<(Curve, bool)>();
+        var filled = new List<int>();
+        var filledCurves = new List<List<Curve>>();
+        var filledSamples = new List<Point3d>();
+        var emptySamples = new List<Point3d>();
         for (int r = 0; r < regions.RegionCount; r++)
         {
             var curves = regions.RegionCurves(r);
@@ -174,12 +183,100 @@ public static class ExtrudeBuilder
             if (!InteriorPoint(ordered, loops, plane, tol, out var sample))
                 throw new ExtrudeBuildException($"could not find a point inside the region bounded at {Fmt(ordered[0].PointAtStart)}; it may be thinner than the tolerance");
             int inside = loops.Count(l => l.Contains(sample, plane, tol) == PointContainment.Inside);
-            if (inside % 2 == 0) continue;
-            result.Add((ordered[0], false));
-            foreach (var c in ordered.Skip(1)) result.Add((c, true));
+            if (inside % 2 == 0)
+            {
+                emptySamples.Add(sample);
+                continue;
+            }
+            filled.Add(r);
+            filledCurves.Add(ordered);
+            filledSamples.Add(sample);
         }
-        if (result.Count == 0) throw new ExtrudeBuildException("the even-odd fill of the curves is empty");
+        if (filled.Count == 0) throw new ExtrudeBuildException("the even-odd fill of the curves is empty");
+        if (HasInternalWall(regions, filled, loops, plane, tol, gap))
+            filledCurves = MergeFilled(filledCurves, filledSamples, emptySamples, loops, plane, tol, gap);
+
+        var result = new List<(Curve, bool)>();
+        foreach (var boundary in filledCurves)
+        {
+            result.Add((boundary[0], false));
+            foreach (var c in boundary.Skip(1)) result.Add((c, true));
+        }
         return result;
+    }
+
+    static List<List<Curve>> MergeFilled(List<List<Curve>> filled, List<Point3d> filledSamples, List<Point3d> emptySamples, List<Curve> loops, Plane plane, double tol, double gap)
+    {
+        const string Failure = "the filled regions that share an edge could not be merged";
+        var merged = Curve.CreateBooleanRegions(loops, plane, filledSamples, true, gap);
+        if (merged == null || merged.RegionCount == 0 || merged.RegionCount >= filled.Count) throw new ExtrudeBuildException(Failure);
+        var result = new List<List<Curve>>();
+        for (int r = 0; r < merged.RegionCount; r++)
+        {
+            var curves = merged.RegionCurves(r);
+            if (curves == null || curves.Length == 0 || curves.Length != merged.BoundaryCount(r) || curves.Any(c => !c.IsClosed))
+                throw new ExtrudeBuildException($"{Failure}: a merged boundary is open or touches itself");
+            result.Add(curves.OrderByDescending(c => AreaOf(c, plane)).ToList());
+        }
+
+        bool Covers(List<Curve> boundary, Point3d p) =>
+            boundary[0].Contains(p, plane, gap) == PointContainment.Inside && boundary.Skip(1).All(h => h.Contains(p, plane, gap) == PointContainment.Outside);
+        foreach (var p in filledSamples)
+            if (result.Count(b => Covers(b, p)) != 1) throw new ExtrudeBuildException($"{Failure} near {Fmt(p)}");
+        foreach (var p in emptySamples)
+            if (result.Any(b => Covers(b, p))) throw new ExtrudeBuildException($"{Failure}: the opening near {Fmt(p)} would be filled");
+
+        double before = filled.Sum(b => NetArea(b, plane)), after = result.Sum(b => NetArea(b, plane));
+        double slack = 2 * gap * filled.Sum(b => b.Sum(c => c.GetLength())) + 1e-6 * before;
+        if (!(Math.Abs(before - after) <= slack)) throw new ExtrudeBuildException($"{Failure}: the filled area changes from {before:G6} to {after:G6}");
+        if (HasInternalWall(merged, Enumerable.Range(0, merged.RegionCount), loops, plane, tol, gap))
+            throw new ExtrudeBuildException($"{Failure}: an internal wall remains");
+        return result;
+    }
+
+    static double NetArea(List<Curve> boundary, Plane plane) => Math.Abs(AreaOf(boundary[0], plane)) - boundary.Skip(1).Sum(c => Math.Abs(AreaOf(c, plane)));
+
+    static bool HasInternalWall(CurveBooleanRegions regions, IEnumerable<int> filled, List<Curve> loops, Plane plane, double tol, double gap)
+    {
+        var planar = new Dictionary<int, Curve>();
+        foreach (int r in filled)
+            for (int b = 0; b < regions.BoundaryCount(r); b++)
+                for (int s = 0; s < regions.SegmentCount(r, b); s++)
+                {
+                    int index = regions.SegmentDetails(r, b, s, out var span, out _);
+                    if (index < 0) throw new ExtrudeBuildException($"region {r} of the overlapping curves has an unreadable boundary");
+                    if (!planar.TryGetValue(index, out var curve))
+                        planar[index] = curve = regions.PlanarCurve(index) ?? throw new ExtrudeBuildException($"region {r} of the overlapping curves has an unreadable boundary");
+                    if (curve.GetLength(span) <= 2 * tol) continue;
+                    int clear = 0, walls = 0;
+                    foreach (double f in new[] { 0.5, 0.31, 0.73 })
+                    {
+                        double t = span.ParameterAt(f);
+                        var normal = Vector3d.CrossProduct(plane.ZAxis, curve.TangentAt(t));
+                        if (!normal.Unitize()) continue;
+                        var p = curve.PointAt(t);
+                        if (Filled(p + normal * (2 * gap), loops, plane, gap / 4) is not { } left) continue;
+                        if (Filled(p - normal * (2 * gap), loops, plane, gap / 4) is not { } right) continue;
+                        if (!left && !right) continue;
+                        clear++;
+                        if (left && right) walls++;
+                    }
+                    if (clear == 0) throw new ExtrudeBuildException($"the fill is ambiguous near {Fmt(curve.PointAt(span.Mid))}; curves there are closer than the tolerance");
+                    if (walls == clear) return true;
+                }
+        return false;
+    }
+
+    static bool? Filled(Point3d p, List<Curve> loops, Plane plane, double tol)
+    {
+        int inside = 0;
+        foreach (var l in loops)
+        {
+            var c = l.Contains(p, plane, tol);
+            if (c == PointContainment.Inside) inside++;
+            else if (c != PointContainment.Outside) return null;
+        }
+        return inside % 2 == 1;
     }
 
     static bool InteriorPoint(List<Curve> boundary, List<Curve> loops, Plane plane, double tol, out Point3d p)
@@ -262,13 +359,16 @@ public static class ExtrudeBuilder
         var profileLoops = new List<IReadOnlyList<ProfileSeg>>();
         var worldLoops = new List<Curve>();
         double maxDev = 0, residual = 0;
+        double remaining = Math.Sqrt(Math.Max(0, tol * tol - planeDev * planeDev)) - gap;
+        if (!(remaining > 0)) throw new ExtrudeBuildException($"plane and join errors leave no room for conversion within tolerance {tol} (out of plane {planeDev:G3}, joins {gap:G3})");
+        double chord = Math.Min(tol * ChordShare, remaining * BudgetShare);
         foreach (var (curve, hole) in regions)
         {
             var c = curve.DuplicateCurve();
             var orient = c.ClosedCurveOrientation(frame);
             bool wantCcw = !hole;
             if ((orient == CurveOrientation.Clockwise && wantCcw) || (orient == CurveOrientation.CounterClockwise && !wantCcw)) c.Reverse();
-            var segs = ToSegments(c, frame, tol, fit, out var dev, out var res);
+            var segs = ToSegments(c, frame, tol, chord, fit, out var dev, out var res);
             maxDev = Math.Max(maxDev, dev);
             residual = Math.Max(residual, res);
             if (fit != null && fit.Segments > ExtrudeProfile.MaxSegments) throw new ArcFitBudgetException("the profile needs too many segments at this tolerance");
@@ -331,14 +431,14 @@ public static class ExtrudeBuilder
             segs[index] = segs[index] with { SmoothStart = true };
     }
 
-    static List<ProfileSeg> ToSegments(Curve c, Plane frame, double tol, ArcFitStats? fit, out double deviation, out double residual)
+    static List<ProfileSeg> ToSegments(Curve c, Plane frame, double tol, double chord, ArcFitStats? fit, out double deviation, out double residual)
     {
         var segs = new List<FitSeg>();
         double exact = tol * 1e-3;
         double err = 0;
         var pieces = Explode(c).ToList();
         var joints = new Joints();
-        for (int i = 0; i < pieces.Count; i++) err = Math.Max(err, AddPiece(pieces[i], frame, tol, segs, fit, i == pieces.Count - 1, joints));
+        for (int i = 0; i < pieces.Count; i++) err = Math.Max(err, AddPiece(pieces[i], frame, tol, chord, segs, fit, i == pieces.Count - 1, joints));
         if (segs.Count == 0) throw new ExtrudeBuildException($"curve at {Fmt(c.PointAtStart)} is too small");
         if (fit != null && segs.Count > 1 && !segs[^1].Facet && !segs[0].Facet && ArcFit.Smooth(joints.PrevEnd, joints.FirstStart))
             segs[0] = segs[0] with { SmoothStart = true };
@@ -351,8 +451,8 @@ public static class ExtrudeBuilder
             segs[i] = segs[i] with { Bx = next.Ax, By = next.Ay };
             if (segs[i].Source != null && fit != null)
             {
-                double b = ArcFit.Recertify(segs[i], tol * ChordShare, fit);
-                if (!(b <= tol * ChordShare)) throw new ArcFitBudgetException("a fitted segment could not be certified after joining");
+                double b = ArcFit.Recertify(segs[i], chord, fit);
+                if (!(b <= chord)) throw new ArcFitBudgetException("a fitted segment could not be certified after joining");
                 err = Math.Max(err, b);
             }
         }
@@ -370,7 +470,7 @@ public static class ExtrudeBuilder
         segs.Add(new FitSeg(a.X, a.Y, b.X, b.Y, bulge, false));
     }
 
-    static double AddPiece(Curve piece, Plane frame, double tol, List<FitSeg> segs, ArcFitStats? fit, bool lastPiece, Joints joints)
+    static double AddPiece(Curve piece, Plane frame, double tol, double chord, List<FitSeg> segs, ArcFitStats? fit, bool lastPiece, Joints joints)
     {
         double exact = tol * 1e-3;
         int begin = segs.Count;
@@ -409,7 +509,7 @@ public static class ExtrudeBuilder
             var spanCurve = span.ToNurbsCurve();
             if (spanCurve != null && (spanCurve.IsLinear(exact) || spanCurve.TryGetArc(frame, out _, exact)))
             {
-                err = Math.Max(err, AddPiece(spanCurve, frame, tol, segs, fit, false, joints));
+                err = Math.Max(err, AddPiece(spanCurve, frame, tol, chord, segs, fit, false, joints));
                 continue;
             }
             if (fit != null)
@@ -421,14 +521,14 @@ public static class ExtrudeBuilder
                 (double, double) start = segs.Count > 0 ? (segs[^1].Bx, segs[^1].By) : (s0.X, s0.Y);
                 (double, double) end = lastPiece && si == spans.Count - 1 && segs.Count > 0 ? (segs[0].Ax, segs[0].Ay) : (s1.X, s1.Y);
                 int at = segs.Count;
-                err = Math.Max(err, ArcFit.FitSpan(h, start, end, tol * ChordShare, exact, segs, fit));
+                err = Math.Max(err, ArcFit.FitSpan(h, start, end, chord, exact, segs, fit));
                 Mark(segs, at, ArcFit.SpanStart(h), joints);
                 joints.PrevEnd = ArcFit.SpanEnd(h);
                 continue;
             }
             int from = segs.Count;
             var pts = new List<Point2d> { Local(frame, E(cv[0])) };
-            err = Math.Max(err, Flatten(cv, frame, tol * ChordShare, MaxDepth, pts));
+            err = Math.Max(err, Flatten(cv, frame, chord, MaxDepth, pts));
             for (int i = 0; i < pts.Count - 1; i++)
                 if ((pts[i + 1] - pts[i]).Length > exact) Add(segs, pts[i], pts[i + 1], 0, fit);
             joints.PrevEnd = null;

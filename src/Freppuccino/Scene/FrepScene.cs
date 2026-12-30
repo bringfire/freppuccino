@@ -35,6 +35,13 @@ public readonly record struct SdPrimitive(SdKind Kind, Plane Frame, Vector3d P)
 public sealed record ProfileAtlas(IReadOnlyDictionary<string, int> Bases, Gpu.SceneTexture Texture)
 {
     public const int MaxTexels = Gpu.SceneTexture.MaxHeight * Gpu.SceneTexture.Width;
+    public int Remaining => MaxTexels - Texture.Texels.Length / 4;
+
+    public static bool Fits(RhinoDoc doc, Extrude.ExtrudeProfile profile)
+    {
+        var atlas = FrepScene.Committed(doc).Atlas;
+        return atlas?.Bases.ContainsKey(profile.Hash) == true || profile.Field.TexelCount(false) <= (atlas?.Remaining ?? MaxTexels);
+    }
     static long version;
     static ProfileAtlas? last;
     static string? lastKey;
@@ -103,6 +110,8 @@ public sealed record FrepSceneData(ShaderSource? Program, IReadOnlyList<SdPrimit
 {
     public static readonly FrepSceneData Empty = new(null, [], [], [], []);
     public ProfileAtlas? Atlas { get; init; }
+    public IReadOnlySet<FrepOperand> Unavailable { get; init; } = new HashSet<FrepOperand>();
+    public const string FieldWarning = "Some fields could not be loaded or did not fit in the viewport texture. Affected shapes and blends are unavailable. Check the source geometry or hide other solids.";
     /// Visible FFunctions left out because their code doesn't compile.
     public int FailedFunctions { get; init; }
     /// Rhino object ids, parallel to Primitives (what the CSG tree's leaves refer to).
@@ -354,10 +363,16 @@ public static class FrepScene
         var colors = new List<System.Drawing.Color>();
         var newOwners = new List<RhinoObject>();
         var newIds = new List<Guid>();
+        var unavailable = new HashSet<FrepOperand>();
         var settings = new ObjectEnumeratorSettings { VisibleFilter = true, HiddenObjects = false };
         foreach (var obj in doc.Objects.GetObjectList(settings).OrderBy(o => o.Id))
         {
-            if (!TryRead(obj.Attributes, out var prim)) continue;
+            if (!TryRead(obj.Attributes, out var prim))
+            {
+                if (SdfUserText.ReadType(obj.Attributes) is ToFRepCommand.SdfType or ToFRepCommand.MeshType or FExtrudeCommand.SdfType)
+                    unavailable.Add(FrepOperand.Object(obj.Id));
+                continue;
+            }
             // FFunction whose code doesn't compile: dropped (missing leaf); diagnostics come from compiling SDF.Code again (cached).
             if (prim.Kind == SdKind.User && prim.Fn?.Program == null) { failed++; continue; }
             newIds.Add(obj.Id);
@@ -381,10 +396,20 @@ public static class FrepScene
         for (int i = prims.Count - 1; i >= 0; i--)
         {
             if (prims[i].TextureKey is not { } key || atlas?.Bases.ContainsKey(key) == true) continue;
+            unavailable.Add(FrepOperand.Object(newIds[i]));
             prims.RemoveAt(i);
             newIds.RemoveAt(i);
             colors.RemoveAt(i);
             newOwners.RemoveAt(i);
+        }
+
+        if (unavailable.Count > 0)
+        {
+            foreach (var node in tree.Nodes)
+                if (!node.Hidden && node.Operands.Any(unavailable.Contains))
+                    unavailable.Add(FrepOperand.Node(node.Id));
+            tree = tree with { Nodes = [.. tree.Nodes.Select(n => unavailable.Contains(FrepOperand.Node(n.Id)) ? n with { Hidden = true } : n)] };
+            RhinoApp.WriteLine("Freppuccino: " + FrepSceneData.FieldWarning);
         }
 
         var (program, ks, warpIds, rootOps) = FrepShaderGen.Compile(prims, newIds, tree, refs.Keys.ToHashSet());
@@ -401,7 +426,7 @@ public static class FrepScene
             newWarpApplied.Add(applied[id]);
         }
 
-        scene = new FrepSceneData(program, prims, colors, warps, ks) { Ids = newIds, WarpIds = warpIds, Tree = tree, Roots = rootOps, FailedFunctions = failed, Atlas = atlas };
+        scene = new FrepSceneData(program, prims, colors, warps, ks) { Ids = newIds, WarpIds = warpIds, Tree = tree, Roots = rootOps, FailedFunctions = failed, Atlas = atlas, Unavailable = unavailable };
         owners = newOwners;
         warpOwners = newWarpOwners;
         warpApplied = newWarpApplied;

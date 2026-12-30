@@ -83,12 +83,12 @@ public static class FrepPrimitives
         if (brep != null && p.Basis is { } basis && !basis.Matches(p.Frame))
         {
             var map = FrameToBasis(p.Frame, basis);
-            if (p.Kind == SdKind.Brep && map.SimilarityType == TransformSimilarityType.NotSimilarity && !brep.MakeDeformable())
+            if ((p.Kind is SdKind.Brep or SdKind.Extrude && map.SimilarityType == TransformSimilarityType.NotSimilarity && !brep.MakeDeformable()) ||
+                !brep.Transform(map))
             {
                 brep.Dispose();
                 return null;
             }
-            brep.Transform(map);
         }
         return brep;
     }

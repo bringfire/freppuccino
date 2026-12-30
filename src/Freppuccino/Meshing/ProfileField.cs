@@ -30,6 +30,7 @@ public sealed class ProfileField
     }
 
     readonly Seg[] segs;
+    readonly ProfileArc[] arcs;
     int[] cellStart = [], cellCount = [], cellSeed = [], lists = [];
     int listBudget;
     int[] nodeSkip = [], nodeLeaf = [], nodeI0 = [], nodeI1 = [];
@@ -68,7 +69,12 @@ public sealed class ProfileField
                 var (_, t1) = Tangents(loop[i]);
                 var (t0, _) = Tangents(loop[(i + 1) % n]);
                 double turn = Math.Atan2(t1.X * t0.Y - t1.Y * t0.X, t1.X * t0.X + t1.Y * t0.Y);
-                flags[i] = Math.Abs(turn) > FlagTurn ? (turn > 0 ? 1 : -1) : 0;
+                if (Math.PI - Math.Abs(turn) < 1e-10)
+                {
+                    double curvature = Encode(loop[i], 0, 0).K + Encode(loop[(i + 1) % n], 0, 0).K;
+                    flags[i] = -Math.Sign(curvature);
+                }
+                else flags[i] = Math.Abs(turn) > FlagTurn ? (turn > 0 ? 1 : -1) : 0;
             }
             for (int i = 0; i < n; i++)
             {
@@ -78,6 +84,7 @@ public sealed class ProfileField
             }
         }
         segs = [.. list];
+        arcs = [.. loops.SelectMany(loop => loop)];
         if (segs.Length == 0) throw new ArgumentException("empty profile", nameof(loops));
         MinX = minX; MinY = minY; MaxX = maxX; MaxY = maxY;
 
@@ -501,11 +508,10 @@ public sealed class ProfileField
     public bool Inside(double px, double py)
     {
         bool inside = false;
-        foreach (var s in segs)
+        for (int i = 0; i < segs.Length; i++)
         {
-            double nx = -s.Ty, ny = s.Tx;
-            double ax = s.Mx - s.Tx * s.Hc + nx * s.Ye, ay = s.My - s.Ty * s.Hc + ny * s.Ye;
-            double bx = s.Mx + s.Tx * s.Hc + nx * s.Ye, by = s.My + s.Ty * s.Hc + ny * s.Ye;
+            ref readonly var s = ref segs[i];
+            var (ax, ay, bx, by, _) = arcs[i];
             if ((ay > py) != (by > py) && px < ax + (py - ay) * (bx - ax) / (by - ay)) inside = !inside;
             if (s.K == 0) continue;
             double ux = px - s.Mx, uy = py - s.My;

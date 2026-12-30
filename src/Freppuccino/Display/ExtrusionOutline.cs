@@ -14,7 +14,7 @@ sealed class ExtrusionOutline
 
     readonly Lazy<Rim[]> rims;
     readonly Transform local;
-    readonly Dictionary<Transform, (View Key, Curve[] Curves)> last = [];
+    readonly List<(Guid Viewport, View Key, Curve[] Curves)> last = [];
 
     readonly record struct View(Transform World, Vector3d Eye, bool Perspective, double Scale, double Angle, bool Wire);
 
@@ -51,11 +51,22 @@ sealed class ExtrusionOutline
             vp.GetWorldToScreenScale(vp.CameraTarget, out pixels);
         double scale = pixels * Math.Max((world * Vector3d.XAxis).Length, (world * Vector3d.YAxis).Length);
         var key = new View(world, view, perspective, scale, angle, wire);
-        if (outline.last.TryGetValue(instance.T, out var cached) && cached.Key == key) return cached.Curves;
+        int index = outline.last.FindIndex(entry => entry.Viewport == vp.Id && entry.Key.World == world);
+        if (index >= 0)
+        {
+            var cached = outline.last[index];
+            outline.last.RemoveAt(index);
+            if (cached.Key == key)
+            {
+                outline.last.Add(cached);
+                return cached.Curves;
+            }
+        }
         var result = new List<Curve>();
         foreach (var rim in outline.rims.Value) rim.Append(result, key);
         Curve[] curves = [.. result];
-        outline.last[instance.T] = (key, curves);
+        if (outline.last.Count == 8) outline.last.RemoveAt(0);
+        outline.last.Add((vp.Id, key, curves));
         return curves;
     }
 

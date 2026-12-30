@@ -30,7 +30,7 @@ const SHAPE_FIELDS = {
   major_radius: { type: 'number', description: 'torus: ring radius (center to tube center)' },
   minor_radius: { type: 'number', description: 'torus: tube radius' },
   base_center: vec3('pyramid: center of the square base'),
-  height: { type: 'number', description: 'pyramid: height from base to apex' },
+  height: { type: 'number', description: 'Pyramid height from base to apex, or total extrusion height between caps' },
   base_size: { type: 'number', description: 'pyramid: side length of the square base' },
   color: { type: 'string', description: 'shader color, "#RRGGBB" or a color name; blends mix colors smoothly. Default white' },
 }
@@ -85,6 +85,7 @@ export const TOOLS: ToolDef[] = [
   tool(
     'update_primitive',
     "Changes a primitive's shape fields in place (same fields as create_primitive; omitted fields keep their value) or renames it. " +
+      'Converted Breps and meshes accept center, x_axis, y_axis, name and color. Extrusions also accept axis and height. ' +
       'Its type cannot change. Operations using it update automatically.',
     { ref: { type: 'string' }, name: { type: 'string', description: 'new name (optional)' }, ...SHAPE_FIELDS },
     ['ref'],

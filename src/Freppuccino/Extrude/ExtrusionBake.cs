@@ -16,7 +16,12 @@ internal static class ExtrusionBake
         var loops = Profile(attributes, extrusion, tolerance);
         var place = Transform.PlaneToPlane(Plane.WorldXY, extrusion.Frame);
         if (extrusion.Basis is { } basis) place = FrepPrimitives.FrameToBasis(extrusion.Frame, basis) * place;
-        double z = !solid && data.GetBool(FExtrudeCommand.BothSidesKey, false) ? 0 : -h;
+        double z = solid ? -h : ExtrusionHeightEdit.Direction(attributes) switch
+        {
+            "both" => 0,
+            "reverse" => h,
+            _ => -h,
+        };
         var start = new Point3d(0, 0, z);
         foreach (var c in loops)
             if (z != 0 && !c.Translate(0, 0, z)) throw new InvalidOperationException("Could not position the profile.");
