@@ -19,6 +19,8 @@ public static class AiCapture
     public static bool Active => cleanDepth > 0;
     static int cleanDepth;
 
+    internal static bool Rendering { get; private set; }
+
     /// <summary>
     /// For code that captures views itself (e.g. the sizzle-reel capture scripts, through reflection): while the returned
     /// scope is alive, captures show just the model, like the AI's screenshots. Nestable; dispose it to end.
@@ -73,6 +75,7 @@ public static class AiCapture
         var images = new List<string>(views.Count);
         vp.PushViewProjection();
         var clean = CleanCapture();
+        Rendering = true;
         try
         {
             foreach (var name in views)
@@ -87,6 +90,7 @@ public static class AiCapture
         }
         finally
         {
+            Rendering = false;
             clean.Dispose(); // before the redraw, so the user's view gets its badge and outlines back
             vp.PopViewProjection();
             view.Redraw();
