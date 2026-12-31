@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using Freppuccino.Display;
+using Freppuccino.Gpu;
 using Rhino;
 using Rhino.Display;
 using Rhino.Geometry;
@@ -18,8 +19,6 @@ public static class AiCapture
     /// just the model, without its "FREP MODE" badge or the control outlines.
     public static bool Active => cleanDepth > 0;
     static int cleanDepth;
-
-    internal static bool Rendering { get; private set; }
 
     /// <summary>
     /// For code that captures views itself (e.g. the sizzle-reel capture scripts, through reflection): while the returned
@@ -75,14 +74,20 @@ public static class AiCapture
         var images = new List<string>(views.Count);
         vp.PushViewProjection();
         var clean = CleanCapture();
-        Rendering = true;
         try
         {
             foreach (var name in views)
             {
                 SetCamera(vp, name, frame, corners, (double)width / height);
-                using var bitmap = view.CaptureToBitmap(new Size(width, height), mode)
-                                   ?? throw new AiToolException($"capture failed for view '{name}'");
+                int misses = ShaderBuilds.Misses;
+                var shot = view.CaptureToBitmap(new Size(width, height), mode);
+                if (ShaderBuilds.Misses != misses)
+                {
+                    shot?.Dispose();
+                    ShaderConduit.ShaderError(doc);
+                    shot = view.CaptureToBitmap(new Size(width, height), mode);
+                }
+                using var bitmap = shot ?? throw new AiToolException($"capture failed for view '{name}'");
                 using var png = new MemoryStream();
                 bitmap.Save(png, ImageFormat.Png);
                 images.Add("data:image/png;base64," + Convert.ToBase64String(png.ToArray()));
@@ -90,7 +95,6 @@ public static class AiCapture
         }
         finally
         {
-            Rendering = false;
             clean.Dispose(); // before the redraw, so the user's view gets its badge and outlines back
             vp.PopViewProjection();
             view.Redraw();

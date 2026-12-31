@@ -160,10 +160,7 @@ public sealed class ShaderConduit : DisplayConduit
         var program = scene.Program!;
         var uniforms = FrepShaderGen.SceneUniforms(dp.Viewport, scene, out var rows, Selection.FrepSelection.DrawnRoots(doc));
         gpu.SetSceneTexture(scene.Atlas?.Texture, rows);
-        bool drew = DrawProgram(gpu, dp, program, uniforms, depth);
-        if (!drew && AiCapture.Rendering && gpu.Building(program) && gpu.Compile(program) == null)
-            drew = DrawProgram(gpu, dp, program, uniforms, depth);
-        if (drew)
+        if (DrawProgram(gpu, dp, program, uniforms, depth))
         {
             lastGood[doc.RuntimeSerialNumber] = program;
             return true;
